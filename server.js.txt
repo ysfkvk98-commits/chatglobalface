@@ -1,0 +1,42 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+app.use(express.static(__dirname));
+let waitingUsers = [];
+let activeMatches = {};
+
+io.on('connection', (socket) => {
+    socket.on('join-pool', () => { addToPool(socket); });
+    socket.on('send-offer', ({ target, offer }) => { io.to(target).emit('receive-offer', { from: socket.id, offer }); });
+    socket.on('send-answer', ({ target, answer }) => { io.to(target).emit('receive-answer', { answer }); });
+    socket.on('send-ice', ({ target, candidate }) => { io.to(target).emit('receive-ice', { candidate }); });
+    socket.on('next-match', () => { disconnectPeer(socket); addToPool(socket); });
+    socket.on('disconnect', () => { disconnectPeer(socket); waitingUsers = waitingUsers.filter(id => id !== socket.id); });
+});
+
+function addToPool(socket) {
+    if (!waitingUsers.includes(socket.id)) waitingUsers.push(socket.id);
+    if (waitingUsers.length >= 2) {
+        const u1 = waitingUsers.shift();
+        const u2 = waitingUsers.shift();
+        activeMatches[u1] = u2; activeMatches[u2] = u1;
+        io.to(u1).emit('match-found', { targetUserId: u2, createOffer: true });
+        io.to(u2).emit('match-found', { targetUserId: u1, createOffer: false });
+    }
+}
+
+function disconnectPeer(socket) {
+    const partnerId = activeMatches[socket.id];
+    if (partnerId) {
+        io.to(partnerId).emit('peer-disconnected');
+        delete activeMatches[socket.id]; delete activeMatches[partnerId];
+        const partnerSocket = io.sockets.sockets.get(partnerId);
+        if (partnerSocket) addToPool(partnerSocket);
+    }
+}
+
+server.listen(process.env.PORT || 3000, () => { console.log('Sunucu aktif'); });
